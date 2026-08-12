@@ -579,7 +579,7 @@ function agregarLineaServicioEnCamion(idx_camion){
 		id: null,
 		id_servicio: esTipo5 ? 0 : null, // 0 para tipo 5, null para líneas normales
 		descripcion: '',
-		codigo: esTipo5 ? 'ACT21-COR-VARIOS' : null, // Código fijo de Cortinas para líneas tipo 5
+		codigo: esTipo5 ? 'ACT21-COR-00' : null, // Código fijo de Cortinas para líneas tipo 5
 		precio_unitario: 0,
 		cantidad: 1,
 		total_linea: 0,
