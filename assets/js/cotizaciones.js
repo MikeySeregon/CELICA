@@ -317,6 +317,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 	document.getElementById('btnAnular').addEventListener('click', anularCotizacion);
 	document.getElementById('selectCamion').addEventListener('change', seleccionarCamion);
 	document.getElementById('selectCliente').addEventListener('change', seleccionarCliente);
+	document.getElementById('fechaCotizacion').addEventListener('change', cambiarFecha);
 });
 
 // ---------------- Funciones ----------------
@@ -592,9 +593,10 @@ function agregarLineaServicioEnCamion(idx_camion){
 }
 
 async function eliminarCamionPorIndex(idx){
+	const esSeccionEspecial = cotizacion.camiones[idx]?.es_serv_porcentaje;
 	const confirmar = await Swal.fire({
-		title: '¿Eliminar camión?',
-		text: 'Se eliminará este camión y todas sus líneas de servicio.',
+		title: esSeccionEspecial ? '¿Eliminar porcentaje de servicio?' : '¿Eliminar camión?',
+		text: esSeccionEspecial ? 'Se quitará el porcentaje de servicio de esta cotización.' : 'Se eliminará este camión y todas sus líneas de servicio.',
 		icon: 'warning',
 		showCancelButton: true,
 		confirmButtonText: 'Sí, eliminar',
@@ -704,7 +706,7 @@ function renderCamionesUI(){
 					<td>${l.modo === 'porcentaje' ? `<input type="input" class="form-control" value="${l.cantidad || 0}" onchange="(function(e){ const linea = cotizacion.camiones[${idx}].lineas.find(ll => ll.id_linea === '${l.id_linea}'); if(linea) { linea.cantidad = parseInt(e.target.value)||0; linea.precio_unitario = 0; recalcularTotales(); renderCamionesUI(); } })(event)">` : `<input type="input" class="form-control" value="${l.cantidad || 0}" onchange="(function(e){ const linea = cotizacion.camiones[${idx}].lineas.find(ll => ll.id_linea === '${l.id_linea}'); if(linea) { linea.cantidad = parseFloat(e.target.value)||0; linea.total_linea = redondeoBancario(linea.cantidad||0); recalcularTotales(); renderCamionesUI(); } })(event)">`}</td>
 					<td></td>
 					<td>${fmtMoneda.format(l.total_linea||0)}</td>
-					<td><button class="btn btn-sm btn-danger" onclick="(function(){ const idx_lin = cotizacion.camiones[${idx}].lineas.findIndex(ll => ll.id_linea === '${l.id_linea}'); if(idx_lin >= 0) cotizacion.camiones[${idx}].lineas.splice(idx_lin,1); renderCamionesUI(); recalcularTotales(); })()">Eliminar</button></td>
+					<td><button class="btn btn-sm btn-danger" onclick="eliminarCamionPorIndex(${idx})">Eliminar</button></td>
 				`;
 			} else if (l.es_tipo5 || l.id_servicio === 0) {
 				// Línea especial: sin dropdown, solo descripción, cantidad y precio
@@ -803,6 +805,15 @@ function seleccionarCliente(event) {
 		choiceDireccion.setChoiceByValue(c.direccion);
 		document.getElementById('inputDNI').value = c.dni;
 		document.getElementById('inputRTN').value = c.rtn;
+	}
+}
+
+function cambiarFecha(event) {
+	// No se permite dejar la cotización sin fecha: si se borra, se restaura la anterior
+	if (event.target.value) {
+		cotizacion.fecha = event.target.value;
+	} else {
+		event.target.value = cotizacion.fecha;
 	}
 }
 
@@ -1050,11 +1061,12 @@ function esEditable(){
 }
 
 // ---------------- Guardado ----------------
+// Devuelve true solo si todo se guardó; los errores se muestran aquí mismo
 async function guardarParcial(cot, opts = {}){
 	try{
-		if (cot.estado !== 7) return;
+		if (cot.estado !== 7) return false;
 
-		if (!validarLimiteLineas(!opts.silencioso)) return;
+		if (!validarLimiteLineas(!opts.silencioso)) return false;
 
 		sincronizarClienteManual();
 		const idCliente = await asegurarClienteParcial();
@@ -1087,7 +1099,7 @@ async function guardarParcial(cot, opts = {}){
 		}
 		// ---------------- EXISTENTE ----------------
 		else {
-			await supabase
+			const { error } = await supabase
 				.from('cotizaciones')
 				.update({
 					fecha_cotizacion: cot.fecha,
@@ -1101,6 +1113,8 @@ async function guardarParcial(cot, opts = {}){
 					total: cot.totales.total
 				})
 				.eq('id_cotizacion', cot.id_cotizacion);
+
+			if (error) throw error;
 		}
 
 		// ---------------- DETALLE (por camiones) ----------------
@@ -1109,20 +1123,29 @@ async function guardarParcial(cot, opts = {}){
 		if (!opts.silencioso) {
 			Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: 'Cotización guardada', showConfirmButton: false, timer: 2500 });
 		}
+		return true;
 	} catch(err){
 		console.error(err);
 		Swal.fire({ icon: 'error', title: 'Error', text: 'No se pudo guardar la cotización.' });
+		return false;
 	}
+}
+
+// Devuelve los datos de una respuesta de Supabase o lanza su error, para que
+// guardarParcial lo capture en vez de continuar con un guardado a medias
+function verificar({ data, error }) {
+	if (error) throw error;
+	return data;
 }
 
 async function guardarDetallePorCamiones(idCotizacion){
 	if (!idCotizacion) return;
 
 	// ---------------- sincronizar cotizacion_camiones ----------------
-	const { data: dbCamiones = [] } = await supabase
+	const dbCamiones = verificar(await supabase
 		.from('cotizacion_camiones')
 		.select('*')
-		.eq('id_cotizacion', idCotizacion);
+		.eq('id_cotizacion', idCotizacion));
 
 	const idsBDCam = (dbCamiones || []).map(c => c.id).filter(Boolean);
 	const idsFrontendCam = cotizacion.camiones.map(c => c.id).filter(Boolean);
@@ -1131,16 +1154,16 @@ async function guardarDetallePorCamiones(idCotizacion){
 	const camAEliminar = idsBDCam.filter(id => !idsFrontendCam.includes(id));
 	if (camAEliminar.length) {
 		// eliminar detalles asociados
-		await supabase.from('cotizacion_detalle').delete().in('id_cotizacion_camion', camAEliminar);
+		verificar(await supabase.from('cotizacion_detalle').delete().in('id_cotizacion_camion', camAEliminar));
 		// eliminar camiones
-		await supabase.from('cotizacion_camiones').delete().in('id', camAEliminar);
+		verificar(await supabase.from('cotizacion_camiones').delete().in('id', camAEliminar));
 	}
 
 	// insertar/actualizar camiones frontend (excluir sección especial)
 	for (const cam of cotizacion.camiones.filter(c => !c.es_serv_porcentaje)) {
 		if (cam.id) {
 			// update
-			await supabase.from('cotizacion_camiones').update({ id_camion: cam.id_camion, camion: cam.camion, orden: cam.orden }).eq('id', cam.id);
+			verificar(await supabase.from('cotizacion_camiones').update({ id_camion: cam.id_camion, camion: cam.camion, orden: cam.orden }).eq('id', cam.id));
 		} else {
 			const { data, error } = await supabase.from('cotizacion_camiones').insert({ id_cotizacion: idCotizacion, id_camion: cam.id_camion, camion: cam.camion, orden: cam.orden }).select();
 			if (error) {
@@ -1158,14 +1181,14 @@ async function guardarDetallePorCamiones(idCotizacion){
 		// ---------------- sincronizar detalle por camión ----------------
 		const detallesFrontend = (cam.lineas || []).filter(l => !l.es_camion);
 
-		const { data: detallesBD = [] } = await supabase.from('cotizacion_detalle').select('*').eq('id_cotizacion_camion', cam.id);
+		const detallesBD = verificar(await supabase.from('cotizacion_detalle').select('*').eq('id_cotizacion_camion', cam.id)) || [];
 		const idsBD = detallesBD.map(d => d.id).filter(Boolean);
 		const idsFrontend = detallesFrontend.map(d => d.id).filter(Boolean);
 
 		// eliminar detalles que ya no existen en frontend
 		const detallesAEliminar = idsBD.filter(id => !idsFrontend.includes(id));
 		if (detallesAEliminar.length) {
-			await supabase.from('cotizacion_detalle').delete().in('id', detallesAEliminar);
+			verificar(await supabase.from('cotizacion_detalle').delete().in('id', detallesAEliminar));
 		}
 
 		// insertar/actualizar detalles frontend
@@ -1200,9 +1223,9 @@ async function guardarDetallePorCamiones(idCotizacion){
 			}
 
 			if (l.id && idsBD.includes(l.id)) {
-				await supabase.from('cotizacion_detalle').update(payload).eq('id', l.id);
+				verificar(await supabase.from('cotizacion_detalle').update(payload).eq('id', l.id));
 			} else {
-				const { data } = await supabase.from('cotizacion_detalle').insert(payload).select().single();
+				const data = verificar(await supabase.from('cotizacion_detalle').insert(payload).select().single());
 				l.id = data.id;
 			}
 		}
@@ -1211,55 +1234,56 @@ async function guardarDetallePorCamiones(idCotizacion){
 		const camionLineBD = detallesBD.find(d => d.id_servicio === null);
 		if (!camionLineBD) {
 			// insertar linea camión con id_servicio = null
-			await supabase.from('cotizacion_detalle').insert({ id_cotizacion: idCotizacion, id_servicio: null, descripcion_servicio: cam.camion || '', precio_unitario: 0, cantidad: 0, total_linea: 0, id_cotizacion_camion: cam.id });
+			verificar(await supabase.from('cotizacion_detalle').insert({ id_cotizacion: idCotizacion, id_servicio: null, descripcion_servicio: cam.camion || '', precio_unitario: 0, cantidad: 0, total_linea: 0, id_cotizacion_camion: cam.id }));
 		} else {
 			// actualizar descripcion si cambió
 			if (camionLineBD.descripcion_servicio !== (cam.camion || '')) {
-				await supabase.from('cotizacion_detalle').update({ descripcion_servicio: cam.camion || '' }).eq('id', camionLineBD.id);
+				verificar(await supabase.from('cotizacion_detalle').update({ descripcion_servicio: cam.camion || '' }).eq('id', camionLineBD.id));
 			}
 		}
 	}
 
-	// guardar líneas especiales directamente en cotizacion_detalle sin id_cotizacion_camion
+	// guardar líneas especiales directamente en cotizacion_detalle sin id_cotizacion_camion.
+	// Se sincroniza aunque la sección ya no exista, para borrar sus líneas si el usuario la eliminó.
 	const especialSection = cotizacion.camiones.find(c => c.es_serv_porcentaje);
-	if (especialSection && especialSection.lineas.length > 0) {
-		// obtener líneas especiales existentes en BD
-		const { data: especialesBD = [] } = await supabase
-			.from('cotizacion_detalle')
-			.select('*')
-			.eq('id_cotizacion', idCotizacion)
-			.is('id_cotizacion_camion', null)
-			.in('id_servicio', [100, 101]);
-		
-		const idsBD = (especialesBD || []).map(d => d.id).filter(Boolean);
-		const idsFrontend = especialSection.lineas.map(l => l.id).filter(Boolean);
+	const lineasEspeciales = especialSection ? especialSection.lineas : [];
 
-		// eliminar líneas especiales que ya no existen en frontend
-		const especialesAEliminar = idsBD.filter(id => !idsFrontend.includes(id));
-		if (especialesAEliminar.length) {
-			await supabase.from('cotizacion_detalle').delete().in('id', especialesAEliminar);
-		}
+	// obtener líneas especiales existentes en BD
+	const especialesBD = verificar(await supabase
+		.from('cotizacion_detalle')
+		.select('*')
+		.eq('id_cotizacion', idCotizacion)
+		.is('id_cotizacion_camion', null)
+		.in('id_servicio', [100, 101])) || [];
 
-		// insertar/actualizar líneas especiales
-		for (const linea of especialSection.lineas) {
-			const payloadEspecial = {
-				id_cotizacion: idCotizacion,
-				id_cotizacion_camion: null,
-				descripcion_servicio: 'Porcentaje de servicio',
-				cantidad: linea.cantidad,
-				precio_unitario: linea.precio_unitario,
-				total_linea: linea.total_linea || 0,
-				id_servicio: linea.id_servicio || 101
-			};
+	const idsBD = especialesBD.map(d => d.id).filter(Boolean);
+	const idsFrontend = lineasEspeciales.map(l => l.id).filter(Boolean);
 
-			if (linea.id && idsBD.includes(linea.id)) {
-				// update
-				await supabase.from('cotizacion_detalle').update(payloadEspecial).eq('id', linea.id);
-			} else {
-				// insert
-				const { data } = await supabase.from('cotizacion_detalle').insert(payloadEspecial).select().single();
-				linea.id = data.id;
-			}
+	// eliminar líneas especiales que ya no existen en frontend
+	const especialesAEliminar = idsBD.filter(id => !idsFrontend.includes(id));
+	if (especialesAEliminar.length) {
+		verificar(await supabase.from('cotizacion_detalle').delete().in('id', especialesAEliminar));
+	}
+
+	// insertar/actualizar líneas especiales
+	for (const linea of lineasEspeciales) {
+		const payloadEspecial = {
+			id_cotizacion: idCotizacion,
+			id_cotizacion_camion: null,
+			descripcion_servicio: 'Porcentaje de servicio',
+			cantidad: linea.cantidad,
+			precio_unitario: linea.precio_unitario,
+			total_linea: linea.total_linea || 0,
+			id_servicio: linea.id_servicio || 101
+		};
+
+		if (linea.id && idsBD.includes(linea.id)) {
+			// update
+			verificar(await supabase.from('cotizacion_detalle').update(payloadEspecial).eq('id', linea.id));
+		} else {
+			// insert
+			const data = verificar(await supabase.from('cotizacion_detalle').insert(payloadEspecial).select().single());
+			linea.id = data.id;
 		}
 	}
 }
@@ -1325,7 +1349,9 @@ async function emitirCotizacion(cot){
 			};
 		}
 
-		await guardarParcial(cot, { silencioso: true });
+		// Si el guardado falla no se emite (guardarParcial ya mostró el error)
+		const guardado = await guardarParcial(cot, { silencioso: true });
+		if (!guardado) return;
 
 		const { error: updErr } = await supabase.from('cotizaciones')
 			.update({id_estado:5})
