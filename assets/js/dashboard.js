@@ -1,4 +1,5 @@
 import { supabase } from './supabase.js';
+import { fechaLocalISO } from './utils.js';
 const ESTADOS = {
 	EMITIDA: 5,
 	ANULADA: 6,
@@ -260,8 +261,8 @@ function aplicarComparativoKPIs(datos) {
   const inicioMesActual = new Date(hoy.getFullYear(), hoy.getMonth(), 1);
   const inicioMesAnterior = new Date(hoy.getFullYear(), hoy.getMonth() - 1, 1);
 
-  const fInicioActual = inicioMesActual.toISOString().slice(0, 10);
-  const fInicioAnterior = inicioMesAnterior.toISOString().slice(0, 10);
+  const fInicioActual = fechaLocalISO(inicioMesActual);
+  const fInicioAnterior = fechaLocalISO(inicioMesAnterior);
 
   const contadorActual = {};
   const contadorAnterior = {};
@@ -642,7 +643,7 @@ if (btnDescargarCatalogo) {
         return;
       }
 
-      const fecha = new Date().toISOString().slice(0, 10);
+      const fecha = fechaLocalISO();
       XLSX.writeFile(wb, `catalogo_precios_${fecha}.xlsx`);
     } catch (err) {
       console.error(err);

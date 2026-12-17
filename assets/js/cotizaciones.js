@@ -1,4 +1,5 @@
 import { supabase } from './supabase.js';
+import { fechaLocalISO } from './utils.js';
 
 const fmtMoneda = new Intl.NumberFormat('es-HN', { style: 'currency', currency: 'HNL' });
 const { jsPDF } = window.jspdf; // ya lo hacías correctamente en generarPDF()
@@ -19,7 +20,7 @@ const modo = params.get('modo');
 // Cotización inicial
 let cotizacion = {
 	id_cotizacion: null,
-	fecha: new Date().toISOString().slice(0, 10),
+	fecha: fechaLocalISO(),
 	estado: 7, // Parcial
 	id_camion: null,
 	camion: '',
@@ -320,7 +321,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
 // ---------------- Funciones ----------------
 async function cargarDatos() {
-	const hoy = new Date().toISOString().slice(0, 10);
+	const hoy = fechaLocalISO();
 
 	const [{ data: c }, { data: cam }, { data: s }, { data: p }, { data: d }, { data: tipos }] = await Promise.all([
 		supabase.from('clientes').select('*').eq('estado', 1),
@@ -343,7 +344,7 @@ async function cargarDatos() {
 }
 
 async function cargarPreciosCamion(id_camion) {
-	const hoy = new Date().toISOString().slice(0, 10);
+	const hoy = fechaLocalISO();
 
 	const { data, error } = await supabase
 		.from('precios_servicio')
