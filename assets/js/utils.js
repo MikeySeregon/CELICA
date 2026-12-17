@@ -6,3 +6,22 @@ export function fechaLocalISO(fecha = new Date()) {
 	const d = String(fecha.getDate()).padStart(2, '0');
 	return `${y}-${m}-${d}`;
 }
+
+// Indexa precios activos por la clave indicada. Si una clave tiene varios precios
+// (mismo camión+servicio con rangos de fechas distintos), se queda con el vigente hoy
+// o, si ninguno lo está, con el de fecha de inicio más reciente.
+export function indexarPreciosVigentes(precios, clave) {
+	const hoy = fechaLocalISO();
+	const esVigente = p => p.fecha_inicio <= hoy && p.fecha_fin >= hoy;
+	const mapa = {};
+
+	(precios || []).forEach(p => {
+		const k = clave(p);
+		const actual = mapa[k];
+		if (!actual || (!esVigente(actual) && (esVigente(p) || p.fecha_inicio > actual.fecha_inicio))) {
+			mapa[k] = p;
+		}
+	});
+
+	return mapa;
+}

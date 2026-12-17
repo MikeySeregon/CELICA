@@ -1,5 +1,5 @@
 import { supabase } from './supabase.js';
-import { fechaLocalISO } from './utils.js';
+import { fechaLocalISO, indexarPreciosVigentes } from './utils.js';
 const ESTADOS = {
 	EMITIDA: 5,
 	ANULADA: 6,
@@ -614,8 +614,7 @@ if (btnDescargarCatalogo) {
       if (errPre) throw errPre;
 
       // Mapa rápido: "id_camion_id_servicio" -> precio vigente
-      const mapaPrecios = {};
-      (precios || []).forEach(p => { mapaPrecios[`${p.id_camion}_${p.id_servicio}`] = p; });
+      const mapaPrecios = indexarPreciosVigentes(precios, p => `${p.id_camion}_${p.id_servicio}`);
 
       const wb = XLSX.utils.book_new();
       const nombresUsados = new Set();

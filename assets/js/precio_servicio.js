@@ -1,4 +1,5 @@
 import { supabase } from './supabase.js';
+import { indexarPreciosVigentes } from './utils.js';
 
 // Elementos del DOM
 const selectCamionEl = document.getElementById('selectCamion');
@@ -233,14 +234,15 @@ btnGuardarPrecio.addEventListener('click', async () => {
 		return;
 	}
 
-	// Validar solapamiento de fechas
+	// Validar solapamiento de fechas: dos rangos se solapan si cada uno empieza antes de que termine el otro
 	const { data: solapados, error: errSolape } = await supabase
 		.from('precios_servicio')
 		.select('*')
 		.eq('id_camion', id_camion)
 		.eq('id_servicio', id_servicio)
 		.eq('estado', 1)
-		.or(`fecha_inicio.lte.${fin},fecha_fin.gte.${inicio}`);
+		.lte('fecha_inicio', fin)
+		.gte('fecha_fin', inicio);
 
 	if (errSolape) {
 		console.error(errSolape);
@@ -261,7 +263,7 @@ btnGuardarPrecio.addEventListener('click', async () => {
 	if (error) {
 		console.error(error);
 		if (error.code === '23505') {
-			Swal.fire({ icon: 'warning', title: 'Código en uso', text: 'Ese código ya está en uso por otro servicio activo. Use un código distinto.' });
+			Swal.fire({ icon: 'warning', title: 'Código en uso', text: 'Ese código ya está en uso por otro precio activo (puede ser otro precio de este mismo servicio). Use un código distinto.' });
 		} else {
 			Swal.fire({ icon: 'error', title: 'Error', text: 'No se pudo guardar: ' + error.message });
 		}
@@ -342,8 +344,7 @@ btnDescargarPlantilla.addEventListener('click', async () => {
 		return;
 	}
 
-	const mapaPrecios = {};
-	(preciosActuales || []).forEach(p => { mapaPrecios[p.id_servicio] = p; });
+	const mapaPrecios = indexarPreciosVigentes(preciosActuales, p => p.id_servicio);
 
 	const filas = serviciosActivos.map(s => {
 		const actual = mapaPrecios[s.id_servicio];
@@ -450,18 +451,30 @@ btnProcesarPlantilla.addEventListener('click', async () => {
 			continue;
 		}
 
-		// ¿Ya hay un precio vigente para este camión+servicio? Si sí, se actualiza; si no, se inserta
-		const { data: vigente, error: errBusqueda } = await supabase
+		// ¿Qué precio activo de este camión+servicio corresponde a la fila? Si hay uno solo, se
+		// actualiza ese; si hay varios (rangos de fechas distintos), el que se solape con las
+		// fechas de la fila. Si no hay ninguno, se inserta.
+		const { data: activos, error: errBusqueda } = await supabase
 			.from('precios_servicio')
-			.select('id_precio')
+			.select('id_precio, fecha_inicio, fecha_fin')
 			.eq('id_camion', id_camion)
 			.eq('id_servicio', id_servicio)
-			.eq('estado', 1)
-			.maybeSingle();
+			.eq('estado', 1);
 
 		if (errBusqueda) {
 			errores.push(`${nombreServicio}: error al verificar precio vigente (${errBusqueda.message})`);
 			continue;
+		}
+
+		let vigente = activos.length === 1 ? activos[0] : null;
+		if (activos.length > 1) {
+			const solapados = activos.filter(p => p.fecha_inicio <= fecha_fin && p.fecha_fin >= fecha_inicio);
+			if (solapados.length !== 1) {
+				errores.push(`${nombreServicio}: tiene ${activos.length} precios activos y con esas fechas no se puede determinar cuál actualizar, se omitió`);
+				omitidos++;
+				continue;
+			}
+			vigente = solapados[0];
 		}
 
 		if (vigente) {
