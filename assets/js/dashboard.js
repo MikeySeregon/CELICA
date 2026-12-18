@@ -1,5 +1,5 @@
 import { supabase } from './supabase.js';
-import { fechaLocalISO, indexarPreciosVigentes } from './utils.js';
+import { fechaLocalISO, indexarPreciosVigentes, esLineaCamion } from './utils.js';
 const ESTADOS = {
 	EMITIDA: 5,
 	ANULADA: 6,
@@ -436,7 +436,7 @@ window.verDetalle = async function (idCotizacion) {
                     .eq('id_cotizacion_camion', cam.id);
 
                 det.forEach(l => {
-                    if (l.id_servicio === null) return; // Saltar línea-camión
+                    if (esLineaCamion(l)) return; // Saltar línea-camión
                     tr = document.createElement('tr');
                     tr.innerHTML = `
                         <td class="text-center">${l.codigo ?? ''}</td>

@@ -7,6 +7,13 @@ export function fechaLocalISO(fecha = new Date()) {
 	return `${y}-${m}-${d}`;
 }
 
+// Una fila de cotizacion_detalle con id_servicio NULL es la "línea-camión" de
+// compatibilidad solo si no lleva montos. Si tiene cantidad, precio o total es un
+// servicio escrito a mano (se agregó sin elegir uno del catálogo) y es parte de la cotización.
+export function esLineaCamion(d) {
+	return d.id_servicio == null && !Number(d.cantidad) && !Number(d.precio_unitario) && !Number(d.total_linea);
+}
+
 // Indexa precios activos por la clave indicada. Si una clave tiene varios precios
 // (mismo camión+servicio con rangos de fechas distintos), se queda con el vigente hoy
 // o, si ninguno lo está, con el de fecha de inicio más reciente.

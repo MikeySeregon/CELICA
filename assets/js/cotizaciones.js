@@ -1,5 +1,5 @@
 import { supabase } from './supabase.js';
-import { fechaLocalISO } from './utils.js';
+import { fechaLocalISO, esLineaCamion } from './utils.js';
 
 const fmtMoneda = new Intl.NumberFormat('es-HN', { style: 'currency', currency: 'HNL' });
 const { jsPDF } = window.jspdf; // ya lo hacías correctamente en generarPDF()
@@ -112,9 +112,9 @@ async function cargarCotizacionExistente(id){
 				descripcion: d.descripcion_servicio,
 				codigo: d.codigo,
 				precio_unitario: d.precio_unitario,
-				cantidad: d.cantidad,
+				cantidad: cantidadEnPantalla(d),
 				total_linea: d.total_linea,
-				es_camion: d.id_servicio === null,
+				es_camion: esLineaCamion(d),
 				es_tipo5: d.id_servicio === 0, // Línea especial de tipo 5
 				es_serv_porcentaje: d.id_servicio === 100 || d.id_servicio === 101,
 				modo: d.id_servicio === 100 ? 'porcentaje' : (d.id_servicio === 101 ? 'cantidad' : null)
@@ -170,7 +170,7 @@ async function cargarCotizacionExistente(id){
 				id_servicio: d.id_servicio,
 				descripcion: d.descripcion_servicio,
 				precio_unitario: d.precio_unitario,
-				cantidad: d.cantidad,
+				cantidad: cantidadEnPantalla(d),
 				total_linea: d.total_linea,
 				es_camion: false,
 				es_serv_porcentaje: true,
@@ -498,7 +498,7 @@ function agregarCamionSeleccionado(){
 		id: null,
 		id_camion: id_camion,
 		camion: getSelectedText(sel),
-		orden: cotizacion.camiones.length + 1,
+		orden: siguienteOrden(),
 		lineas: []
 	};
 
@@ -523,7 +523,7 @@ function agregarServicioPorcentaje(){
 		id: null,
 		id_camion: 0, // usar 0 para identificar la sección especial (no puede ser null)
 		camion: 'Porcentaje de servicio',
-		orden: cotizacion.camiones.length + 1,
+		orden: siguienteOrden(),
 		lineas: [
 			{
 				id_linea: crypto.randomUUID(),
@@ -565,6 +565,29 @@ function cambiarModoServicioEspecial(camIdx, id_linea, modo) {
 	}
 	recalcularTotales();
 	renderCamionesUI();
+}
+
+// Uno más que el mayor orden actual. Con length + 1 se repetía el orden de un camión
+// ya guardado cuando había huecos, y el orden de los camiones quedaba ambiguo.
+function siguienteOrden() {
+	return Math.max(0, ...cotizacion.camiones.map(c => c.orden || 0)) + 1;
+}
+
+// En pantalla, la línea 101 (monto fijo) usa `cantidad` como monto. En la base `cantidad`
+// es bigint y no admite centavos, así que se guarda como 1 × precio_unitario = monto
+// (ver montosLineaEspecial). Al cargar, el monto se lee de total_linea, que también
+// sirve para las líneas guardadas antes con cantidad = monto.
+function cantidadEnPantalla(d) {
+	return d.id_servicio === 101 ? (Number(d.total_linea) || 0) : d.cantidad;
+}
+
+// cantidad, precio_unitario y total_linea con que se guarda la línea 100/101
+function montosLineaEspecial(l) {
+	if (l.modo === 'porcentaje' || l.id_servicio === 100) {
+		// cantidad = porcentaje (entero), precio_unitario = base calculada en recalcularTotales
+		return { cantidad: parseInt(l.cantidad) || 0, precio_unitario: l.precio_unitario || 0, total_linea: l.total_linea || 0 };
+	}
+	return { cantidad: 1, precio_unitario: l.total_linea || 0, total_linea: l.total_linea || 0 };
 }
 
 function agregarLineaServicioEnCamion(idx_camion){
@@ -1061,8 +1084,17 @@ function esEditable(){
 }
 
 // ---------------- Guardado ----------------
+// Los guardados se encadenan. Si dos corrían a la vez (doble clic, o Guardar y luego
+// Emitir), ambos insertaban el mismo camión nuevo y duplicaban sus líneas (cotización 134).
+let guardadoEnCurso = Promise.resolve();
+function guardarParcial(cot, opts = {}){
+	const guardado = guardadoEnCurso.then(() => guardarParcialAhora(cot, opts));
+	guardadoEnCurso = guardado.catch(() => {});
+	return guardado;
+}
+
 // Devuelve true solo si todo se guardó; los errores se muestran aquí mismo
-async function guardarParcial(cot, opts = {}){
+async function guardarParcialAhora(cot, opts = {}){
 	try{
 		if (cot.estado !== 7) return false;
 
@@ -1126,7 +1158,9 @@ async function guardarParcial(cot, opts = {}){
 		return true;
 	} catch(err){
 		console.error(err);
-		Swal.fire({ icon: 'error', title: 'Error', text: 'No se pudo guardar la cotización.' });
+		// El detalle técnico permite saber qué falló cuando el usuario reporta el error
+		const detalle = [err?.code, err?.message].filter(Boolean).join(': ');
+		Swal.fire({ icon: 'error', title: 'Error', text: `No se pudo guardar la cotización.${detalle ? ` Detalle: ${detalle}` : ''}` });
 		return false;
 	}
 }
@@ -1182,7 +1216,8 @@ async function guardarDetallePorCamiones(idCotizacion){
 		const detallesFrontend = (cam.lineas || []).filter(l => !l.es_camion);
 
 		const detallesBD = verificar(await supabase.from('cotizacion_detalle').select('*').eq('id_cotizacion_camion', cam.id)) || [];
-		const idsBD = detallesBD.map(d => d.id).filter(Boolean);
+		// La línea-camión no está en pantalla: se excluye para no borrarla en cada guardado
+		const idsBD = detallesBD.filter(d => !esLineaCamion(d)).map(d => d.id).filter(Boolean);
 		const idsFrontend = detallesFrontend.map(d => d.id).filter(Boolean);
 
 		// eliminar detalles que ya no existen en frontend
@@ -1206,20 +1241,8 @@ async function guardarDetallePorCamiones(idCotizacion){
 
 			// Ajustes para la línea especial de servicio (porcentaje/cantidad)
 			if (l.es_serv_porcentaje) {
-				if (l.modo === 'porcentaje') {
-					payload.id_servicio = 100;
-					// cantidad almacena el porcentaje
-					payload.cantidad = l.cantidad || 0;
-					// precio_unitario debe guardar el subtotal previo (ya calculado en recalcularTotales)
-					payload.precio_unitario = l.precio_unitario || 0;
-					payload.total_linea = l.total_linea || 0;
-				} else {
-					// modo cantidad: línea normal, guardar como id_servicio = 101
-					payload.id_servicio = 101;
-					payload.cantidad = l.cantidad || 0;
-					payload.precio_unitario = l.precio_unitario || 0;
-					payload.total_linea = l.total_linea || 0;
-				}
+				payload.id_servicio = l.modo === 'porcentaje' ? 100 : 101;
+				Object.assign(payload, montosLineaEspecial(l));
 			}
 
 			if (l.id && idsBD.includes(l.id)) {
@@ -1231,7 +1254,7 @@ async function guardarDetallePorCamiones(idCotizacion){
 		}
 
 		// asegurar que exista la línea-camión como detalle (opcional, retro-compatibilidad)
-		const camionLineBD = detallesBD.find(d => d.id_servicio === null);
+		const camionLineBD = detallesBD.find(esLineaCamion);
 		if (!camionLineBD) {
 			// insertar linea camión con id_servicio = null
 			verificar(await supabase.from('cotizacion_detalle').insert({ id_cotizacion: idCotizacion, id_servicio: null, descripcion_servicio: cam.camion || '', precio_unitario: 0, cantidad: 0, total_linea: 0, id_cotizacion_camion: cam.id }));
@@ -1271,9 +1294,7 @@ async function guardarDetallePorCamiones(idCotizacion){
 			id_cotizacion: idCotizacion,
 			id_cotizacion_camion: null,
 			descripcion_servicio: 'Porcentaje de servicio',
-			cantidad: linea.cantidad,
-			precio_unitario: linea.precio_unitario,
-			total_linea: linea.total_linea || 0,
+			...montosLineaEspecial(linea),
 			id_servicio: linea.id_servicio || 101
 		};
 
@@ -1784,6 +1805,9 @@ async function asegurarDireccion(direccionTexto) {
 		.select()
 		.single();
 
+	// 23505: la dirección ya existe con otras mayúsculas (el índice único es sobre
+	// lower(direccion)). Ya está en el catálogo y su id no se usa al guardar.
+	if (error?.code === '23505') return null;
 	if (error) throw error;
 
 	direcciones.push(data); // sincroniza frontend

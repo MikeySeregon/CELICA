@@ -187,7 +187,7 @@ Lo hace `recalcularTotales()`. Todos los montos se redondean a 2 decimales.
 
 ```
 total_linea   = cantidad × precio_unitario                 (líneas normales y de tipo 5)
-base          = Σ total_linea de líneas normales y de tipo 5
+base          = Σ total_linea de líneas normales y de tipo 5 (incluye las líneas NULL con montos)
 porcentaje    = base × pct / 100                          (id 100; precio_unitario guarda la base)
 monto fijo    = monto ingresado                           (id 101)
 subtotal      = base + porcentaje / monto fijo
@@ -205,10 +205,14 @@ total         = subtotal + ISV
 4. **Detalle.** `guardarDetallePorCamiones()` sincroniza contra lo que hay en la base:
    - borra los camiones que ya no están en pantalla, junto con su detalle;
    - por cada camión, inserta o actualiza su fila en `cotizacion_camiones`, y luego borra, actualiza o inserta sus filas de `cotizacion_detalle`;
-   - para compatibilidad hacia atrás, mantiene en cada camión una *línea-camión* en `cotizacion_detalle` con `id_servicio = NULL`;
+   - para compatibilidad hacia atrás, mantiene en cada camión una *línea-camión* en `cotizacion_detalle` (`id_servicio = NULL` y montos en cero), que deja fuera del borrado de líneas;
    - sincroniza las líneas 100/101, guardadas en `cotizacion_detalle` con `id_cotizacion_camion = NULL`; si la sección se quitó, las borra.
 
-Cada operación revisa el error que devuelve Supabase. Ante el primer fallo, el guardado se detiene, muestra *"No se pudo guardar la cotización"* y `guardarParcial()` devuelve `false`.
+Cada operación revisa el error que devuelve Supabase. Ante el primer fallo, el guardado se detiene, muestra *"No se pudo guardar la cotización"* con el código y el mensaje del error, y `guardarParcial()` devuelve `false`.
+
+Si al guardar la dirección ya existe en el catálogo con otras mayúsculas, el índice único `direcciones_lower_idx` sobre `lower(direccion)` rechaza la inserción (23505). `asegurarDireccion` ignora ese error y el guardado continúa.
+
+Los guardados se encadenan: uno espera a que termine el anterior. Antes, dos guardados a la vez (doble clic, o *Guardar* y luego *Emitir*) insertaban dos veces el mismo camión nuevo y duplicaban sus líneas.
 
 ### Generar cotización (emitir)
 
@@ -300,23 +304,28 @@ erDiagram
 | `direcciones` | `id`, `direccion`, `estado` | índice único sobre `lower(direccion)` |
 | `datos` | `id`, `nombre`, `direccion`, `correo`, `telefono`, `rtn` | el PDF usa `id = 1` |
 | `estados` | `id_estado`, `tipo`, `nombre` | cotizaciones: 5 Emitida, 6 Anulada, 7 Parcial, 8 Aprobada |
-| `cotizaciones` | `id_cotizacion`, `fecha_creacion` (def. now()), `fecha_cotizacion`, `fecha_actualizacion`\*, `id_estado` → estados, `id_cliente` → clientes.dni, `cliente`, `direccion`, `subtotal`, `isv`, `total` (real), `id_camion`\*, `camion`\* | `id_camion` y `camion` son del formato anterior (un camión por cotización) |
+| `cotizaciones` | `id_cotizacion`, `fecha_creacion` (def. now()), `fecha_cotizacion`, `fecha_actualizacion`\*, `id_estado` → estados, `id_cliente` → clientes.dni, `cliente`, `direccion`, `id_direccion` → direcciones (la app no lo llena), `subtotal`, `isv`, `total` (real), `id_camion`\*, `camion`\* | `id_camion` y `camion` son del formato anterior (un camión por cotización) |
 | `cotizacion_camiones` | `id`, `id_cotizacion` → cotizaciones, `id_camion` → camiones, `camion` (nombre mostrado), `orden` | una fila por camión agregado |
-| `cotizacion_detalle`\* | `id`, `id_cotizacion`, `id_cotizacion_camion` → cotizacion_camiones, `id_servicio`, `codigo`, `descripcion_servicio`, `cantidad`, `precio_unitario`, `total_linea` | ver valores especiales abajo |
+| `cotizacion_detalle`\* | `id`, `id_cotizacion`, `id_cotizacion_camion` → cotizacion_camiones, `id_servicio` → servicios, `codigo`, `descripcion_servicio`, `cantidad` (bigint), `precio_unitario`, `total_linea` | ver valores especiales abajo |
 
 **Valores especiales de `cotizacion_detalle.id_servicio`**
 
 | Valor | Significado | `id_cotizacion_camion` |
 |---|---|---|
-| `NULL` | Línea-camión de compatibilidad (no se muestra en pantalla) | id del camión |
+| `NULL`, montos en cero | Línea-camión de compatibilidad (no se muestra en pantalla) | id del camión |
+| `NULL`, con montos | Servicio escrito a mano, sin elegir uno del catálogo; cuenta como línea normal | id del camión |
 | `0` | Línea libre de un camión tipo 5 | id del camión |
 | `100` | Porcentaje de servicio (`cantidad` = %, `precio_unitario` = base) | `NULL` |
-| `101` | Monto fijo de servicio (`cantidad` = monto) | `NULL` |
+| `101` | Monto fijo de servicio (`cantidad` = 1, `precio_unitario` = `total_linea` = monto) | `NULL` |
 | otro | Servicio del catálogo | id del camión |
 
-Si `cotizacion_detalle.id_servicio` tiene una FK hacia `servicios`, deben existir allí los ids 0, 100 y 101.
+**Líneas `NULL`.** Una línea de servicio nueva empieza con `id_servicio = NULL`. Si se llena a mano sin elegir un servicio del catálogo, se guarda así, con sus montos. Solo es línea-camión si cantidad, precio y total están en cero (`esLineaCamion` en [utils.js](assets/js/utils.js)). Hasta el 2026-12-18, la aplicación trataba toda línea `NULL` como línea-camión: no la mostraba ni la sumaba, y al volver a guardar la cotización la borraba y recalculaba el subtotal sin ella. Ese día había 94 líneas `NULL` con montos en 35 cotizaciones (ids 17 a 113, creadas del 2026-02-13 al 2026-06-30), y el subtotal guardado de esas cotizaciones las incluye. También había 45 camiones con más de una línea `NULL`. Las líneas que se borraron al reeditar una cotización no se pueden recuperar desde la base.
 
-Los índices y la restricción de orden único de `cotizacion_camiones` están en [MIGRACION_MULTIPLES_CAMIONES.md](MIGRACION_MULTIPLES_CAMIONES.md).
+**Línea 101.** `cantidad` es `bigint` y no admite centavos, así que el monto se guarda en `precio_unitario` y `total_linea`. Las líneas guardadas antes tienen `cantidad` = monto, así que el monto se lee siempre de `total_linea`.
+
+`cotizacion_detalle.id_servicio` tiene una FK hacia `servicios` (`cotizacion_detalle_id_servicio_fkey`). Por eso los ids reservados existen en `servicios`: 0 (*Camión*, estado 2), 100 y 101 (*Porcentaje de servicio*, estado 5). La secuencia de `servicios` iba en 169 el 2026-12-18, así que un servicio nuevo no choca con ellos.
+
+Los índices de `cotizacion_camiones` están en [MIGRACION_MULTIPLES_CAMIONES.md](MIGRACION_MULTIPLES_CAMIONES.md). Ese documento también propone la restricción de orden único `uk_cotcamion_cot_ord`, pero no está aplicada en la base (2026-12-18): hay cotizaciones con el mismo `orden` repetido.
 
 ## 10. Dependencias externas
 
@@ -341,12 +350,11 @@ Estos puntos salen del análisis del código y siguen pendientes.
 ### Funcionales
 
 1. **"Modificar" desactiva el precio original apenas se carga en el formulario** ([precio_servicio.js:575](assets/js/precio_servicio.js#L575)). Si no se guarda el nuevo, el servicio se queda sin precio activo para ese camión.
-2. **No se pueden editar cotizaciones del formato anterior** (sin filas en `cotizacion_camiones`). Esa rama llama a `actualizarTabla()`, que busca `#tablaLineas`, una tabla que ya no existe en el HTML ([cotizaciones.js:821](assets/js/cotizaciones.js#L821)). Además, `recalcularTotales()` ignora `cotizacion.lineas`. Ver esas cotizaciones y generar su PDF sí funciona.
+2. **No se pueden editar cotizaciones del formato anterior** (sin filas en `cotizacion_camiones`). Esa rama llama a `actualizarTabla()`, que busca `#tablaLineas`, una tabla que ya no existe en el HTML ([cotizaciones.js:844](assets/js/cotizaciones.js#L844)). Además, `recalcularTotales()` ignora `cotizacion.lineas`. Ver esas cotizaciones y generar su PDF sí funciona.
 3. **Al editar, el cliente se identifica por nombre.** Se compara `nombre_legal` con el texto `cotizaciones.cliente` en lugar de usar `id_cliente` ([cotizaciones.js:57](assets/js/cotizaciones.js#L57)), lo que falla si el cliente cambió de nombre o hay dos clientes con el mismo.
-4. **El PDF del historial falla si la cotización no tiene `id_cliente`**, porque accede a `cab.clientes.rtn` cuando `clientes` es `null` ([cotizaciones_historial.js:396](assets/js/cotizaciones_historial.js#L396)).
+4. **El PDF del historial falla si la cotización no tiene `id_cliente`**, porque accede a `cab.clientes.rtn` cuando `clientes` es `null` ([cotizaciones_historial.js:397](assets/js/cotizaciones_historial.js#L397)).
 5. **El total en letras solo funciona por debajo de 1 000 000.** `numeroALetras` no contempla montos mayores.
 6. **El guardado no es transaccional.** Los errores ya se detectan y detienen el guardado, pero las peticiones que se completaron antes del fallo no se deshacen. Una función RPC en Postgres haría el guardado atómico.
-7. **Una dirección que solo cambia en mayúsculas rompe el guardado.** `asegurarDireccion` busca coincidencia exacta, pero el índice único es sobre `lower(direccion)`, así que la inserción choca con la dirección existente.
 
 ### Seguridad y autenticación
 
@@ -356,7 +364,7 @@ Estos puntos salen del análisis del código y siguen pendientes.
 
 ### Mantenibilidad
 
-- **Hay lógica duplicada.** `verDetalle`, `aprobarCotizacion` y `anularCotizacion` están repetidas en `dashboard.js` y `cotizaciones_historial.js`. `generarPDF`, `numeroALetras` y `generarCodigo` están repetidas en `cotizaciones.js` y `cotizaciones_historial.js`, y ya divergen: la versión del historial tiene comentado el `addPage` ([cotizaciones_historial.js:729-732](assets/js/cotizaciones_historial.js#L729-L732)).
+- **Hay lógica duplicada.** `verDetalle`, `aprobarCotizacion` y `anularCotizacion` están repetidas en `dashboard.js` y `cotizaciones_historial.js`. `generarPDF`, `numeroALetras` y `generarCodigo` están repetidas en `cotizaciones.js` y `cotizaciones_historial.js`, y ya divergen: la versión del historial tiene comentado el `addPage` ([cotizaciones_historial.js:730-733](assets/js/cotizaciones_historial.js#L730-L733)).
 - **Hay constantes "mágicas" repartidas por el código**: los estados 5 a 8, el tipo de camión 5, los `id_servicio` 0, 100 y 101, la tasa de ISV 0.15 y el límite de 12 líneas.
 - **`redondeoBancario` no hace redondeo bancario**: es `Math.round(x * 100) / 100`.
 - **Los montos se guardan como `real`** (float4, unos 7 dígitos significativos). `numeric(12,2)` evitaría errores de precisión.

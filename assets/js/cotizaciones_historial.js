@@ -1,4 +1,5 @@
 import { supabase } from './supabase.js';
+import { esLineaCamion } from './utils.js';
 
 let tabla;
 let modalDetalle;
@@ -233,7 +234,7 @@ window.verDetalle = async function (idCotizacion) {
 					.eq('id_cotizacion_camion', cam.id);
 
 				det.forEach(l => {
-					if (l.id_servicio === null) return; // Saltar línea-camión
+					if (esLineaCamion(l)) return; // Saltar línea-camión
 					tr = document.createElement('tr');
 					tr.innerHTML = `
 						<td class="text-center">${l.codigo ?? ''}</td>
@@ -409,8 +410,7 @@ window.generarPDFHistorial = async function (idCotizacion) {
 				const { data: det = [] } = await supabase
 					.from('cotizacion_detalle')
 					.select('*')
-					.eq('id_cotizacion_camion', camBD.id)
-					.not('id_servicio', 'is', null);
+					.eq('id_cotizacion_camion', camBD.id);
 
 				const lineas = [
 					{
@@ -423,7 +423,7 @@ window.generarPDFHistorial = async function (idCotizacion) {
 						total_linea: 0,
 						es_camion: true
 					},
-					...det.map(d => ({
+					...det.filter(d => !esLineaCamion(d)).map(d => ({
 						id_linea: `det_${d.id}`,
 						id: d.id,
 						id_servicio: d.id_servicio,
